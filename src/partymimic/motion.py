@@ -47,6 +47,7 @@ def sparse5_bodies(tracked: tuple[str, ...]) -> list[int]:
 class MotionLib:
     def __init__(self, files: list[str], kin: Kinematics, device: str, load_motion: Callable[[str], MotionArrays]):
         self.device = device
+        self.recovery = None
         self.names = [os.path.splitext(os.path.basename(f))[0] for f in files]
         ps, qs, js = [], [], []
         lens = []
@@ -119,6 +120,11 @@ class MotionLib:
         fr = torch.arange(self.num_frames, device=device)
         self.frame_bin = torch.searchsorted(self.bin_start, fr, right=True) - 1
         del fr
+
+    def set_recovery(self) -> None:
+        clips = torch.tensor([name.startswith("getup_") for name in self.names], device=self.device)
+        assert clips.any() and not clips.all(), "include tracking clips and getup_*.npz"
+        self.recovery = clips[self.clip_id]
 
     def bin_features(self) -> torch.Tensor:
         """(num_bins, 5) per 1 s bin of the reference: root height mean and std, log(1 + horizontal root speed),

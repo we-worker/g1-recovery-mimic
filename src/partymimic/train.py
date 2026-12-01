@@ -20,6 +20,16 @@ parser.add_argument("--robot", type=str, default="g1mj", help="robot package und
 parser.add_argument("--motion_dir", type=str, default=None, help="defaults to the robot's motion directory")
 parser.add_argument("--log_dir", type=str, default=os.path.join(REPO, "logs", "run"))
 parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--recovery", action="store_true",
+                    help="joint MLP: train recovery from getup_*.npz clips in the motion directory")
+parser.add_argument("--push-recovery", action="store_true",
+                    help="strong simulated pushes during tracking, followed by recovery and command resumption")
+parser.add_argument("--fall_replay", type=float, default=0.0,
+                    help="reset probability for recorded post-push falls and enable a standing reward")
+parser.add_argument("--recovery_teacher", type=str,
+                    help="tracking checkpoint or self for reference-guided rollouts in a quarter of the training worlds")
+parser.add_argument("--supine_teacher_weight", type=float, default=0.0,
+                    help="auxiliary action-matching weight on recorded supine teacher transitions")
 parser.add_argument("--resume", type=str, default=None, help="last.pt of a run to continue")
 parser.add_argument("--init", type=str, default=None,
                     help="last.pt whose world model, policy and critic start this run (fine-tuning, e.g. on a few clips); "
@@ -242,6 +252,15 @@ if args.terrain and not os.path.exists(os.path.join(args.motion_dir or robot.mot
     print("terrain_infer:", json.dumps(build_terrain(args.motion_dir or robot.motion_dir, args.robot)), flush=True)
 motion = MotionLib.from_dir(args.motion_dir or robot.motion_dir, robot, kin, dev)
 motion.set_interface(args.interface, robot.tracked_bodies, args.obs_err)
+assert not args.push_recovery or args.recovery
+assert not args.fall_replay or args.push_recovery
+assert args.supine_teacher_weight == 0 or (args.recovery_teacher not in (None, "self") and args.sil > 0)
+if args.recovery:
+    assert args.interface == "joint" and args.ref_enc == "mlp" and args.obs_err == "none"
+    motion.set_recovery()
+if args.supine_teacher_weight > 0:
+    supine = torch.tensor([name.startswith("getup_supine_") for name in motion.names], device=dev)
+    motion.supine = supine[motion.clip_id]
 if args.terrain:
     print(f"terrain: {motion.set_terrain(args.motion_dir or robot.motion_dir)} of {len(motion.names)} clips", flush=True)
 layout = XiLayout(robot, dev)
@@ -251,6 +270,8 @@ mdp = MDP(kin, motion, torch.tensor(robot.default_joint_pos_list(), device=dev),
           RewardCfg(body_pos_std=_rc.body_pos_std * _s, body_ori_std=_rc.body_ori_std * _s,
                     root_pos_std=_rc.root_pos_std * _s, root_ori_std=_rc.root_ori_std * _s,
                     w_wrist=args.wrist_kernel, wrist_std=_rc.body_pos_std * _s * args.wrist_std_mult))
+mdp.stand_reward = args.fall_replay > 0
+mdp.hide_recovery_ref = args.push_recovery and args.recovery_teacher in (None, "self")
 pipe = ObsPipeline(robot, mdp, layout, dev, PHYSICS_DT)
 # every update and the collection step run as CUDA graphs: the sensing chain must be stateless
 assert not pipe.stateful, f"{args.robot}: stateful sensing (filters, delays) is not supported"
@@ -383,6 +404,11 @@ elif args.init:
     ck = torch.load(args.init, map_location=dev, weights_only=False)
     assert "critic" in ck, f"--init {args.init}: no critic (use last.pt)"
     check_pruned(ck.get("args", {}), what=args.init)
+    if args.recovery and not ck["args"].get("recovery", False):
+        extra = {name: value for name, value in pi.state_dict().items() if name.startswith("recovery_enc.")}
+        ck["pi"].update(extra)
+        if "pi_live" in ck:
+            ck["pi_live"].update(extra)
     try:
         wm.load_state_dict(ck["wm"]), pi.load_state_dict(ck.get("pi_live", ck["pi"])), critic.load_state_dict(ck["critic"])
     except RuntimeError as e:
@@ -397,6 +423,16 @@ elif args.init:
     print(f"--init: weights of {args.init} (it {ck['iteration']})", flush=True)
     del ck
 
+
+teacher = None
+self_guided = args.recovery_teacher == "self"
+teacher_envs = args.num_envs // 4
+if args.recovery_teacher:
+    assert args.recovery
+    if not self_guided:
+        teacher = copy.deepcopy(pi).eval()
+        teacher.recovery_enc = None
+        teacher.load_state_dict(torch.load(args.recovery_teacher, map_location="cpu", weights_only=True)["pi"])
 
 # per-component floors on the error normalization (pos, rot, lin vel, ang vel, q, qd increments)
 ERR_FLOOR = torch.cat((torch.full((3,), 3e-3), torch.full((3,), 5e-3), torch.full((3,), 2e-2), torch.full((3,), 5e-2),
@@ -427,8 +463,11 @@ def _wm_err(S_hat, s1, mask):
     return (e * mask).sum() / s1.shape[0], e[:, -1]
 
 
-def _imag_step(S, o_hist, a_prev, f, xi, xi_n, g, z):
-    a = pi(o_hist, g, z)
+def _imag_step(S, o_hist, a_prev, f, xi, xi_n, g, z, guided=None):
+    recovery = motion.recovery[f] if args.recovery else None
+    if guided is not None:
+        recovery = recovery & ~guided
+    a = pi(o_hist, g, z, recovery)
     S1 = wm.step(S, a, a_prev, xi_n)
     f1 = f + 1
     o1 = mdp.add_noise(mdp.obs(S1, a, xi, f1))
@@ -481,11 +520,12 @@ def real_returns(s, xi_n):
     training reward recomputed on the recorded states: the simulator stores it without the contact term), bootstrapped
     with the critic if the episode did not end; (B,) returns, (B,) 1 where the whole window is recorded, (B, J) the
     recorded action at the start."""
-    w, ok = buffer.forward_from(s["age"], s["env"], HZ, ("s1", "a", "a_prev", "f", "done"))
+    key = "cut" if args.push_recovery else "done"
+    w, ok = buffer.forward_from(s["age"], s["env"], HZ, ("s1", "a", "a_prev", "f", key))
     B = ok.shape[0]
     S1 = unflatten_state(w["s1"].flatten(0, 1))
     r, _ = reward_term(S1, (w["f"] + 1).flatten(), w["a"].flatten(0, 1), w["a_prev"].flatten(0, 1))
-    alive = torch.cumprod(1 - w["done"].float(), 0)
+    alive = torch.cumprod(1 - w[key].float(), 0)
     c_t = torch.cat((torch.ones(1, B, device=dev), alive[:-1]), 0)
     disc = args.gamma ** torch.arange(HZ, device=dev, dtype=torch.float32).unsqueeze(-1)
     f_end = w["f"][-1] + 1
@@ -735,6 +775,9 @@ def policy_step():
     xi_n = normalize_xi(xi)
     with torch.no_grad():
         o_hist = mdp.obs(unflatten_state(h["s"]), h["a_prev"], h["xi"], h["f"])
+        if args.push_recovery:
+            getup_history = motion.recovery[h["f"]] & ~motion.recovery[s["f"]][:, None]
+            o_hist = torch.where(getup_history.unsqueeze(-1), o_hist[:, -1:], o_hist)
     o_hist = mdp.add_noise(o_hist)
     o_hist0 = o_hist
     set_requires_grad(wm, False)
@@ -744,9 +787,10 @@ def policy_step():
     g0, g = G_all[0], G_all[HZ]
     S0 = S
     Ss, As, Aps, Fs = [], [], [], []
+    guided = s["env"] < teacher_envs if self_guided else None
     for t in range(HZ):
         Aps.append(a_prev)
-        S, a_prev, o_hist, f = imag_step(S, o_hist, a_prev, f, xi, xi_n, G_all[t], Z_all[t])
+        S, a_prev, o_hist, f = imag_step(S, o_hist, a_prev, f, xi, xi_n, G_all[t], Z_all[t], guided)
         Ss.append(S), As.append(a_prev), Fs.append(f)
     flat = lambda xs: torch.stack(xs).flatten(0, 1)  # noqa: E731  (H*B, ...)
     S_all = tuple(flat([St[i] for St in Ss]) for i in range(6))
@@ -766,8 +810,12 @@ def policy_step():
             A = (G_rec - V(critic_input_c(S0, s["f"], xi_n, g0))) * rec_ok
             SIL_DIAG[0].copy_((A > 0).float().sum() / rec_ok.sum().clamp(min=1))
             wgt = torch.clamp(A / (A.abs().mean() + 1e-6), 0, args.sil_wmax)
-        l_sil = (wgt * (((As[0] - a_rec) * ALPHA) ** 2).mean(-1)).mean()
+        action_error = ((As[0] - a_rec) * ALPHA).square()
+        l_sil = (wgt * action_error.mean(-1)).mean()
         loss = loss + args.sil * l_sil
+        if args.supine_teacher_weight > 0:
+            demo = motion.supine[s["f"]] & (s["env"] < teacher_envs) & rec_ok.bool()
+            loss = loss + args.supine_teacher_weight * (action_error.sum(-1) * demo).sum() / demo.sum().clamp_min(1)
         SIL_DIAG[1].copy_(l_sil.detach())
     if args.kp_aux > 0:
         q_hat = pi.aux(pi.latent(o_hist0, G_all[0]))
@@ -865,7 +913,7 @@ sim_cfg = make_sim(robot)
 mdp.reward, mdp.termination, mdp.obs = torch.compile(mdp.reward), torch.compile(mdp.termination), torch.compile(mdp.obs)
 motion.goal = torch.compile(motion.goal)
 env = TrackingSim(sim_cfg, args.num_envs, robot, motion, mdp, dev, gamma=args.gamma, fail_reset=args.fail_reset,
-                  div_k=args.div_k, div_tau=args.div_tau)
+                  div_k=args.div_k, div_tau=args.div_tau, push_recovery=args.push_recovery, fall_replay=args.fall_replay)
 env.set_act_lag(*ACT_LAG)
 CKPT_AT = {int(x) for x in args.ckpt_at.split(",") if x}
 PROFILE = os.environ.get("PM_PROFILE") == "1"  # time the physics substep and the phases of an iteration
@@ -905,6 +953,7 @@ buffer = ReplayBuffer(args.buffer_steps, args.num_envs, dev, J, layout.dim)
 obs_hist = torch.zeros(args.num_envs, Hh, mdp.obs_dim, device=dev)
 
 
+env_ids = torch.arange(args.num_envs, device=dev)
 CG = {"calls": 0}  # the collection step: static tensors and the graph
 
 
@@ -914,12 +963,20 @@ def _collect_core():
     body of the collection graph)."""
     o = env.observe()
     fresh = env.ep_step == 0
+    if env.drill is not None:
+        fresh = fresh | env.drill.handoff
     oh = CG["obs_hist"]
     oh_new = torch.where(fresh[:, None, None], o.unsqueeze(1).expand_as(oh), torch.cat((oh[:, 1:], o.unsqueeze(1)), 1))
     g = motion.goal(env.f, K)
     pi.obs_norm.update(o)
     pi.goal_norm.update(g)
-    a = pi(oh_new, g)
+    recovery = motion.recovery[env.f] if args.recovery else None
+    if self_guided:
+        recovery = recovery & (env_ids >= teacher_envs)
+    a = pi(oh_new, g, recovery=recovery)
+    if teacher is not None:
+        demo = teacher(oh_new[:teacher_envs], g[:teacher_envs])
+        a[:teacher_envs] = torch.where(recovery[:teacher_envs, None], demo, a[:teacher_envs])
     a = torch.clamp(a + args.action_noise * torch.randn_like(a), -20, 20)
     out = env.step_core(a)
     buffer.add_device(out)
@@ -1336,6 +1393,8 @@ for it in range(start_it, args.iterations):
               + (" | gcons err {:.3f} cos {:.3f} den {:.3g}".format(*GC_DIAG.tolist()) if GC_ON else "")
               + (" | kp_aux rms {:.4f}".format(*KP_DIAG.tolist()) if args.kp_aux > 0 else "")
               + (" | alloc ent {ent:.2f} top {top1:.2f} on {n_learn} cooled {n_stuck}".format(**AL_DIAG) if AL_DIAG is not None else "")
+              + (" | push/fall/handoff {}/{}/{}".format(*env.drill.events.tolist()) if env.drill is not None else "")
+              + (" | replay/supine/side {}/{}/{}".format(*env.drill.replay_events.tolist()) if args.fall_replay else "")
               + (f" | v_sat {float(V_SAT):.3f}" if args.v_clip > 0 else "")
               + (f" | skipped wm {int(WM_SKIP)} v {int(V_SKIP)}" if args.wm_guard > 0 or args.v_guard > 0 else ""), flush=True)  # fmt: skip
         WM_SKIP.zero_(), V_SKIP.zero_()

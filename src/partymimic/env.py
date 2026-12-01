@@ -19,8 +19,9 @@ from mjlab.terrains import TerrainEntityCfg
 
 from . import terrain
 from .dr import DomainRandomizer, XiLayout
-from .mdp import MAX_STEP_REWARD, MDP, flatten_state
+from .mdp import MAX_STEP_REWARD, MDP, flatten_state, unflatten_state
 from .motion import CONTROL_DT, MotionLib
+from .recovery import RecoveryDrill
 from .robot import RobotSpec
 from .rotations import mat_to_quat, quat_to_mat, so3_exp
 from .sensing import ObsPipeline
@@ -108,7 +109,7 @@ class TrackingSim:
     def __init__(self, sim_cfg: SimulationCfg, num_envs: int, robot: RobotSpec, motion: MotionLib, mdp: MDP,
                  device: str, gamma: float = 0.99, eval_mode: bool = False, max_episode_steps: int = 500,
                  reset_noise: bool = True, randomize: bool | None = None, fail_reset: float = 0.0, div_k: int = 0,
-                 div_tau: float = 0.5):  # fmt: skip
+                 div_tau: float = 0.5, push_recovery: bool = False, fall_replay: float = 0.0):  # fmt: skip
         """``randomize`` (default: not eval_mode) switches domain randomization, observation noise and
         delay, and pushes; ``eval_mode`` switches evaluation bookkeeping (no auto-reset, episode starts
         exactly on the reference)."""
@@ -189,6 +190,7 @@ class TrackingSim:
             self.div_p = (mass / mass.sum())[lab] / n_c[lab]
         prev = torch.arange(motion.num_bins, device=dev) - 1
         self.bin_prev = torch.where((prev >= 0) & (motion.bin_clip[prev.clamp(min=0)] == motion.bin_clip), prev, prev + 1)
+        self.drill = RecoveryDrill(motion, num_envs, fall_replay) if push_recovery else None
         self.done_eval = torch.zeros(self.N, dtype=torch.bool, device=dev)
         self.failed_eval = torch.zeros(self.N, dtype=torch.bool, device=dev)
         self.reset(torch.arange(self.N, device=dev))
@@ -233,6 +235,11 @@ class TrackingSim:
             probs = (1 - self.alloc_lambda) * probs + self.alloc_lambda * self.alloc.bin_probs()
         if self.alloc is not None:
             self.alloc.record_mixed(probs)
+        if m.recovery is not None:
+            recovery_bins = m.recovery[m.bin_start]
+            recovery = probs * recovery_bins
+            track = probs * ~recovery_bins
+            probs = 0.5 * (recovery / recovery.sum() + track / track.sum())
         bins = torch.multinomial(probs, n, replacement=True)
         start = m.bin_start[bins]
         clip_end = m.clip_end[m.bin_clip[bins]]
@@ -272,6 +279,8 @@ class TrackingSim:
         self.robot.write_joint_velocity_to_sim(qd, env_ids=env_ids)
         self.robot.set_joint_position_target(q, env_ids=env_ids)
         self.f[env_ids] = frames
+        if self.drill is not None:
+            self.drill.reset(env_ids)
         self.ep_step.index_fill_(0, env_ids, 0)  # index_fill_: no host sync (see _dev_scalar)
         self.a_prev.index_fill_(0, env_ids, 0.0)
         self.start_bin[env_ids] = bins
@@ -310,6 +319,16 @@ class TrackingSim:
             if c.reset_joint_vel > 0:
                 qd = qd + torch.empty_like(qd).uniform_(-c.reset_joint_vel, c.reset_joint_vel)
         q = torch.clamp(q, self.mdp.kin.q_lo, self.mdp.kin.q_hi)
+        if self.drill is not None:
+            self.drill.reset_masked(d)
+            if self.drill.replay_rate:
+                saved, ref, replay = self.drill.replay(d)
+                frames = torch.where(replay, ref, frames)
+                bins = m.frame_bin[frames]
+                p, R, v, w, q, qd = (
+                    torch.where(replay.view(-1, *([1] * (x.ndim - 1))), y, x)
+                    for x, y in zip((p, R, v, w, q, qd), unflatten_state(saved))
+                )
         # Simulation.reset (solver warm start, controls, ...) of the masked worlds, before the writes
         sim = self.sim
         sim._reset_mask.copy_(d)
@@ -486,11 +505,23 @@ class TrackingSim:
         term = term | bad
         clip_end = self.motion.clip_end[self.motion.clip_id[f]]
         timeout = (f1 >= clip_end) | (ep_step + 1 >= self.max_episode_steps)
+        cut = None
+        if self.drill is not None:
+            f1, term, timeout, kick, switch = self.drill.advance(S1, s1, f, f1, ep_step, term, timeout, ~bad)
+            term = term | bad
+            cut = kick | switch
+            root_xy = self.robot.indexing.free_joint_v_adr[:2]
+            angle = torch.rand(self.N, device=self.device) * (2 * torch.pi)
+            impulse = 3.0 + 1.5 * torch.rand_like(angle)
+            delta = torch.stack((angle.cos(), angle.sin()), -1) * (impulse * kick).unsqueeze(-1)
+            self.sim.data.qvel[:, root_xy] = self.sim.data.qvel[:, root_xy] + delta
         done = term | timeout
         out = {
             "s": s, "a": a.clone(), "a_prev": a_prev, "f": f, "s1": s1, "r": r,
             "term": term, "done": done, "ep_step": ep_step, "xi": xi, "terms": terms, "cut": done,
         }  # fmt: skip
+        if cut is not None:
+            out["cut"] = done | cut
         if self.pipe.stateful:
             out["o"], out["obs_state"] = o, self.pipe.pack(o_state)
         if self.push_enabled:

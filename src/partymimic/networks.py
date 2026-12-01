@@ -313,7 +313,7 @@ class Policy(nn.Module):
     def __init__(self, obs_dim: int, goal_dim: int, act_dim: int, hist: int = 10, z_dim: int = 32,
                  enc_hidden=(2048, 1024, 512, 256), dec_hidden=(2048, 1024, 512, 256), ref_skip=None,
                  ref_enc: str = "mlp", goal_frames: int = 10, xattn_dim: int = 128, xattn_heads: int = 4,
-                 obs_err: int = 0, kp_skip=None, kp_aux: int = 0):  # fmt: skip
+                 obs_err: int = 0, kp_skip=None, kp_aux: int = 0, recovery: bool = False):  # fmt: skip
         super().__init__()
         self.hist, self.obs_err = hist, obs_err
         base = obs_dim - obs_err
@@ -332,6 +332,11 @@ class Policy(nn.Module):
         with torch.no_grad():
             self.dec[-1].weight.mul_(0.01)
             self.dec[-1].bias.zero_()
+        if recovery:
+            self.proprio_dim = 3 * act_dim + 6
+            self.recovery_enc = mlp(hist * self.proprio_dim, [256, 128], z_dim)
+        else:
+            self.recovery_enc = None
         self.obs_norm = RunningNorm(obs_dim)
         self.goal_norm = RunningNorm(goal_dim)
         self.kp2q = None
@@ -340,7 +345,18 @@ class Policy(nn.Module):
             self.register_buffer("kp_alpha", torch.tensor(kp_skip[0], dtype=torch.float32))
         self.aux = nn.Linear(z_dim, kp_aux) if kp_aux else None
 
-    def forward(self, obs_hist: torch.Tensor, goal: torch.Tensor, z: torch.Tensor | None = None) -> torch.Tensor:
+    def _recovery_inputs(self, o_n):
+        proprio = o_n[..., : self.proprio_dim]
+        z = torch.tanh(run_mlp(self.recovery_enc, proprio.flatten(-2)))
+        o = torch.cat((proprio, torch.zeros_like(o_n[..., self.proprio_dim :])), -1)
+        return o.flatten(-2), z
+
+    def recover(self, obs_hist: torch.Tensor) -> torch.Tensor:
+        o, z = self._recovery_inputs(self.obs_norm(obs_hist))
+        return run_mlp(self.dec, torch.cat((z, o), -1))
+
+    def forward(self, obs_hist: torch.Tensor, goal: torch.Tensor, z: torch.Tensor | None = None,
+                recovery: torch.Tensor | None = None) -> torch.Tensor:
         """obs_hist: (B, hist, obs_dim) noisy observations, newest last. ``z`` (optional) is
         ``encode(goal)`` computed beforehand."""
         o_n = self.obs_norm(obs_hist)
@@ -352,10 +368,18 @@ class Policy(nn.Module):
             z = run_mlp(lambda x: self.enc(x, self.goal_norm(goal)), o_n)
         elif z is None:
             z = self.encode(goal)
+        if recovery is not None:
+            recovery = recovery.unsqueeze(-1).to(o.dtype)
+            o_rec, z_rec = self._recovery_inputs(o_n)
+            o = torch.lerp(o, o_rec, recovery)
+            z = torch.lerp(z, z_rec.to(z.dtype), recovery.to(z.dtype))
         a = run_mlp(self.dec, torch.cat((z, o), -1))
         if self.ref_off is not None:
             q_ref = goal[..., self.ref_off : self.ref_off + a.shape[-1]]
-            a = a + (q_ref - self.ref_q0) / self.ref_alpha
+            ref_action = (q_ref - self.ref_q0) / self.ref_alpha
+            if recovery is not None:
+                ref_action = ref_action * (1 - recovery)
+            a = a + ref_action
         if self.kp2q is not None:
             a = a + self.kp2q(goal) / self.kp_alpha
         return a
@@ -410,7 +434,7 @@ def check_pruned(a_: dict, nets_only: bool = False, what: str = "this run") -> N
 def policy_kwargs(a_: dict, robot) -> dict:
     """Policy keyword arguments of a run with the training arguments ``a_``."""
     check_pruned(a_, nets_only=True)
-    kw = {"ref_skip": policy_ref_skip(a_, robot)}
+    kw = {"ref_skip": policy_ref_skip(a_, robot), "recovery": a_.get("recovery", False)}
     if a_.get("ref_enc", "mlp") != "mlp":
         kw.update(ref_enc=a_["ref_enc"], goal_frames=a_["goal_frames"], xattn_dim=a_.get("xattn_dim", 128),
                   xattn_heads=a_.get("xattn_heads", 4))

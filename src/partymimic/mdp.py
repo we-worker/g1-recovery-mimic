@@ -98,6 +98,8 @@ class MDP:
                  sensing: SensingCfg = SensingCfg(), cfg: RewardCfg = RewardCfg()):  # fmt: skip
         self.kin, self.motion, self.cfg = kin, motion, cfg
         self.default_q = default_q
+        self.hide_recovery_ref = False
+        self.stand_reward = False
         mid, half = (kin.q_lo + kin.q_hi) / 2, (kin.q_hi - kin.q_lo) / 2
         self.soft_lo, self.soft_hi = mid - half * cfg.soft_limit_factor, mid + half * cfg.soft_limit_factor
         dev = default_q.device
@@ -124,6 +126,8 @@ class MDP:
         dq0 = xi[..., 1 : 1 + q.shape[-1]]
         g_b = -R[..., 2, :]  # R^T (0,0,-1)
         rel = mat_to_6d(mm3(Rt, self.motion.root_R[f]))
+        if self.hide_recovery_ref:
+            rel = torch.where(self.motion.recovery[f].unsqueeze(-1), 0.0, rel)
         o = (q - self.default_q - dq0, qd, mv3(Rt, w), g_b, a_prev, rel)
         if self.interface == "sparse5" or self.obs_err == "kp":
             o += (self.kp_err(R, q - dq0, f),)
@@ -167,6 +171,12 @@ class MDP:
         e_av = ((mbw - bw) ** 2).sum(-1).mean(-1)
         e_rp = ((rp - p) ** 2).sum(-1)
         e_ro = rot_angle_sq(rR, R)
+        if m.recovery is not None:
+            recovery = m.recovery[f]
+            e_rp = torch.where(recovery, (rp[..., 2] - p[..., 2]).square(), e_rp)
+            e_ro = torch.where(recovery, rot_angle_sq(mm3(dR, rR), R), e_ro)
+            e_lv = torch.where(recovery, (mv3(dR.unsqueeze(-3), mbv) - bv).square().sum(-1).mean(-1), e_lv)
+            e_av = torch.where(recovery, (mv3(dR.unsqueeze(-3), mbw) - bw).square().sum(-1).mean(-1), e_av)
         def track(c):
             return (
                 torch.exp(-e_pos / c.body_pos_std**2)
@@ -181,6 +191,15 @@ class MDP:
         if c.w_wrist > 0:
             e_wr = ((ref_bp - bp)[..., self.wrists, :] ** 2).sum(-1).mean(-1)
             r_track = r_track + c.w_wrist * torch.exp(-e_wr / c.wrist_std**2)
+        if m.recovery is not None:
+            if self.stand_reward:
+                height = (p[..., 2] / 0.72).clamp(0, 1)
+                upright = R[..., 2, 2].clamp(0, 1)
+                still = torch.exp(-v.square().sum(-1) - 0.25 * w.square().sum(-1))
+                getup = r_track + 2.0 * height + 2.0 * height * upright + 3.0 * height * upright * still
+                r_track = torch.where(recovery, getup, r_track)
+            else:
+                r_track = torch.where(recovery, 2.5 * r_track, r_track)
         r_rate = ((a - a_prev) ** 2).sum(-1)
         r_lim = (torch.relu(q - self.soft_hi) + torch.relu(self.soft_lo - q)).sum(-1)
         r = (r_track + c.w_action_rate * r_rate + c.w_joint_limit * r_lim) * CONTROL_DT
@@ -210,7 +229,10 @@ class MDP:
         rp, rR = self.motion.root_p[f], self.motion.root_R[f]
         e_z = (rp[..., 2] - p[..., 2]).abs()
         e_tilt = (rR[..., 2, 2] - R[..., 2, 2]).abs()
-        return (e_z > self.cfg.term_height) | (e_tilt > self.cfg.term_tilt)
+        term = (e_z > self.cfg.term_height) | (e_tilt > self.cfg.term_tilt)
+        if self.motion.recovery is not None:
+            term = term & ~self.motion.recovery[f]
+        return term
 
     def soft_termination(self, S, f, tz: float = 0.02, tt: float = 0.04) -> torch.Tensor:
         """Differentiable termination probability for imagined rollouts."""
@@ -219,6 +241,8 @@ class MDP:
         e_z = (rp[..., 2] - p[..., 2]).abs()
         e_tilt = (rR[..., 2, 2] - R[..., 2, 2]).abs()
         alive = (1 - torch.sigmoid((e_z - self.cfg.term_height) / tz)) * (1 - torch.sigmoid((e_tilt - self.cfg.term_tilt) / tt))
+        if self.motion.recovery is not None:
+            alive = torch.where(self.motion.recovery[f], 1.0, alive)
         return 1 - alive
 
     def critic_features(self, S, f, xi) -> torch.Tensor:
