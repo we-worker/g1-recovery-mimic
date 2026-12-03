@@ -55,7 +55,6 @@ class RewardCfg:
     soft_limit_factor: float = 0.9
     term_height: float = 0.25
     term_tilt: float = 0.8
-    recovery_support_weight: float = 0.0
     w_wrist: float = 0.0
     wrist_std: float = 0.05
     """--wrist_kernel: extra position kernel w_wrist exp(-e / wrist_std^2) on the wrists (e: mean squared error)."""
@@ -101,6 +100,14 @@ class MDP:
         self.default_q = default_q
         self.hide_recovery_ref = False
         self.stand_reward = False
+        self.recovery_action_rate_weight = 0.0
+        self.recovery_rise_start = 0.35
+        self.recovery_rise_weight = 0.0
+        self.recovery_rise_limit = 1.0
+        self.recovery_stand_min_height = None
+        self.recovery_knee_speed_weight = 0.0
+        self.recovery_knee_speed_limit = 6.0
+        self.recovery_knees: list[int] = []
         mid, half = (kin.q_lo + kin.q_hi) / 2, (kin.q_hi - kin.q_lo) / 2
         self.soft_lo, self.soft_hi = mid - half * cfg.soft_limit_factor, mid + half * cfg.soft_limit_factor
         dev = default_q.device
@@ -118,15 +125,6 @@ class MDP:
         assert cfg.w_wrist == 0 or len(self.wrists) == 2, self.wrists
         # InstantTrack contact reward (training only): tracked-body indices of the feet, set by the trainer
         self.feet: list[int] = []
-        if cfg.recovery_support_weight:
-            tracked = [kin.body_names[i] for i in kin.tracked_idx]
-            self.support_links = [tracked.index(f"{side}_{link}_link")
-                                  for link in ("ankle_roll", "wrist_yaw") for side in ("left", "right")]
-            self.torso = tracked.index("torso_link")
-            # G1 collision capsule centers and radii, in each link's local coordinates.
-            self.support_offsets = default_q.new_tensor(((0.039, 0, -0.025), (0.039, 0, -0.025),
-                                                         (0.110, -0.010, 0), (0.110, 0.010, 0)))
-            self.support_radii = default_q.new_tensor((0.010, 0.010, 0.035, 0.035))
 
     # ---------------- observation ----------------
     def obs(self, S, a_prev, xi, f) -> torch.Tensor:
@@ -159,23 +157,6 @@ class MDP:
         return o + (2 * torch.rand_like(o) - 1) * self.obs_noise
 
     # ---------------- reward / termination ----------------
-    def unsupported_rise(self, p, v, bp, bR, bv, bw):
-        """Penalize fast low rises before a planted support posture forms."""
-        links = self.support_links
-        centers = mv3(bR[..., links, :, :], self.support_offsets)
-        clearance = bp[..., links, 2] + centers[..., 2] - self.support_radii
-        point_velocity = bv[..., links, :] + torch.cross(bw[..., links, :], centers, dim=-1)
-        near_floor = torch.sigmoid((0.018 - clearance) / 0.012)
-        planted = near_floor * torch.exp(-point_velocity[..., :2].square().sum(-1) / 0.45**2)
-        feet, hands = planted[..., :2], planted[..., 2:]
-        hand_and_foot = hands.amax(-1) * feet.amax(-1)
-        chest_up = bR[..., self.torso, 2, 0]
-        feet_only = feet.prod(-1) * torch.sigmoid((0.40 - chest_up) / 0.15)
-        support = 1 - (1 - hand_and_foot) * (1 - feet_only)
-        low = torch.sigmoid((0.61 - p[..., 2]) / 0.045)
-        fast_rise = (v[..., 2] - 0.45).clamp(0, 1.5).square()
-        return low * (1 - support) * fast_rise
-
     def reward(self, S, f, a, a_prev, terms: bool = False, w_contact: float = 0.0):
         """Per-step reward (already multiplied by dt) comparing S with reference frame f.
 
@@ -224,18 +205,33 @@ class MDP:
                 upright = R[..., 2, 2].clamp(0, 1)
                 still = torch.exp(-v.square().sum(-1) - 0.25 * w.square().sum(-1))
                 getup = r_track + 2.0 * height + 2.0 * height * upright + 3.0 * height * upright * still
-                if c.recovery_support_weight:
-                    getup = getup - c.recovery_support_weight * self.unsupported_rise(p, v, bp, bR, bv, bw)
                 r_track = torch.where(recovery, getup, r_track)
             else:
                 r_track = torch.where(recovery, 2.5 * r_track, r_track)
+            if self.recovery_rise_weight:
+                # Allow rolling and initiating floor contact before damping the ascent.
+                rising = ((p[..., 2] - self.recovery_rise_start) / 0.15).clamp(0, 1)
+                excess = (v[..., 2] - self.recovery_rise_limit).clamp_min(0)
+                r_track = r_track - self.recovery_rise_weight * recovery * rising * excess.square()
+        if w_contact > 0 or self.recovery_knee_speed_weight:
+            fz = bp[..., self.feet, 2]
+            if terrain.enabled:
+                fz = fz - terrain.top(m.terrain_boxes[m.clip_id[f]], bp[..., self.feet, 0], bp[..., self.feet, 1])
+        if m.recovery is not None and self.recovery_knee_speed_weight:
+            # The world model predicts kinematics. Use foot height to weight the loss,
+            # with gradients only through knee speed so moving the foot cannot reduce it directly.
+            unloaded = torch.sigmoid((fz.detach() - CONTACT_Z) / 0.005)
+            extension_excess = (-qd[..., self.recovery_knees] - self.recovery_knee_speed_limit).clamp_min(0)
+            knee_cost = (unloaded * extension_excess.square()).sum(-1)
+            r_track = r_track - self.recovery_knee_speed_weight * recovery * knee_cost
         r_rate = ((a - a_prev) ** 2).sum(-1)
+        if m.recovery is not None and self.recovery_action_rate_weight:
+            early = recovery & (p[..., 2] > self.recovery_rise_start) & (p[..., 2] < 0.66)
+            r_rate = r_rate + self.recovery_action_rate_weight * early * r_rate
         r_lim = (torch.relu(q - self.soft_hi) + torch.relu(self.soft_lo - q)).sum(-1)
         r = (r_track + c.w_action_rate * r_rate + c.w_joint_limit * r_lim) * CONTROL_DT
         if w_contact > 0:
-            fz, rz = bp[..., self.feet, 2], mbp[..., self.feet, 2]
-            if terrain.enabled:  # foot height above the terrain under it
-                fz = fz - terrain.top(m.terrain_boxes[m.clip_id[f]], bp[..., self.feet, 0], bp[..., self.feet, 1])
+            rz = mbp[..., self.feet, 2]
             c_sim = torch.sigmoid((CONTACT_Z - fz) / 0.005)
             rc = getattr(m, "ref_contact", None)  # MotionLib.set_ref_contact (set by the trainer), else the fixed 4.5 cm
             c_ref = rc[f] if rc is not None else (rz < CONTACT_Z).float()
@@ -252,6 +248,20 @@ class MDP:
                 "joint_limit": r_lim,
             }
         return r
+
+    def recovery_reward(self, S, a, a_prev):
+        p, R, v, w, q, _ = S
+        height = torch.sigmoid((p[..., 2] - 0.64) / 0.035)
+        if self.recovery_stand_min_height is not None:
+            height = height * ((p[..., 2] - self.recovery_stand_min_height) / 0.04).clamp(0, 1)
+        upright = torch.sigmoid((R[..., 2, 2] - 0.86) / 0.05)
+        speed = v.square().sum(-1) + 0.25 * w.square().sum(-1)
+        standing = 2.5 * height * upright * torch.exp(-speed)
+        rate = (a - a_prev).square().sum(-1)
+        limits = ((q - self.soft_hi).relu() + (self.soft_lo - q).relu()).sum(-1)
+        excess_rise = (v[..., 2] - self.recovery_rise_limit).clamp_min(0)
+        return CONTROL_DT * (standing + self.cfg.w_action_rate * rate + self.cfg.w_joint_limit * limits
+                             - self.recovery_rise_weight * excess_rise)
 
     def termination(self, S, f) -> torch.Tensor:
         p, R = S[0], S[1]

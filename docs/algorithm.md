@@ -8,7 +8,7 @@
 - **AMP 动作先验。** 将 `pm01_amp` 的两条起身动作重定向至 G1。327 个十帧专家窗口用于训练判别器，特征包含骨盆高度、根部姿态、局部线速度和角速度、关节角和关节速度。窗口完整处于恢复段且最后一帧骨盆低于 0.66 m 时，风格奖励参与 BPTT，权重为 `0.5`。判别器有独立的优化步骤，在策略反传时固定其参数，保留对状态的梯度。
 - **低位支撑约束。** 用左右手脚碰撞胶囊到地面的间隙及其切向速度计算可微支撑分数。在低位、支撑不足且骨盆上升速度超过 0.45 m/s 时施加惩罚，权重为 `2.5`。评估另用 MuJoCo 竖直接触力识别持续承重。当前几何近似面向 G1 平地场景。
 
-核心实现见 [`train.py`](../src/partymimic/train.py)、[`recovery_amp.py`](../src/partymimic/recovery_amp.py)、[`mdp.py`](../src/partymimic/mdp.py)、[`networks.py`](../src/partymimic/networks.py) 与 [`recovery.py`](../src/partymimic/recovery.py)。最后一次训练代码来自本地 PartyMimic 提交 `61960166031c0c3addc39f6ad4c31c7122d57d96`。发布标签对应 Viser 实际运行的源码快照，训练时的奖励实现以 `main` 为准。
+核心训练实现与其对应文件索引见 [main 分支的算法说明](https://github.com/we-worker/g1-recovery-mimic/blob/main/docs/algorithm.md)。最后一次训练代码来自本地 PartyMimic 提交 `61960166031c0c3addc39f6ad4c31c7122d57d96`。此发布标签对应 Viser 实际运行的源码快照。
 
 ## 数据与训练
 

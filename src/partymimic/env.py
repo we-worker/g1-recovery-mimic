@@ -21,7 +21,7 @@ from . import terrain
 from .dr import DomainRandomizer, XiLayout
 from .mdp import MAX_STEP_REWARD, MDP, flatten_state, unflatten_state
 from .motion import CONTROL_DT, MotionLib
-from .recovery import RecoveryDrill
+from .recovery import ClosedLoopDrill, RecoveryDrill, RecoveryTransition
 from .robot import RobotSpec
 from .rotations import mat_to_quat, quat_to_mat, so3_exp
 from .sensing import ObsPipeline
@@ -109,7 +109,8 @@ class TrackingSim:
     def __init__(self, sim_cfg: SimulationCfg, num_envs: int, robot: RobotSpec, motion: MotionLib, mdp: MDP,
                  device: str, gamma: float = 0.99, eval_mode: bool = False, max_episode_steps: int = 500,
                  reset_noise: bool = True, randomize: bool | None = None, fail_reset: float = 0.0, div_k: int = 0,
-                 div_tau: float = 0.5, push_recovery: bool = False, fall_replay: float = 0.0):  # fmt: skip
+                 div_tau: float = 0.5, push_recovery: bool = False, fall_replay: float = 0.0,
+                 push_diversity: bool = False, failure_replay: float = 0.0, score_recovery: bool = False, recovery_reset_states: torch.Tensor | None = None, recovery_assist_newtons: float = 0.0, recovery_wait_for_landing: bool = False):  # fmt: skip
         """``randomize`` (default: not eval_mode) switches domain randomization, observation noise and
         delay, and pushes; ``eval_mode`` switches evaluation bookkeeping (no auto-reset, episode starts
         exactly on the reference)."""
@@ -130,6 +131,7 @@ class TrackingSim:
         dev = self.device
         self.default_q = self.robot.data.default_joint_pos[0].clone()
         self.alpha = torch.tensor(robot.action_scale_list(), device=dev)
+        self.recovery_power_limit = None
 
         # ---- sim context xi (layout in partymimic.dr; paper setup: friction, joint offsets, com offset) ----
         self.layout = XiLayout(robot, dev)
@@ -190,7 +192,20 @@ class TrackingSim:
             self.div_p = (mass / mass.sum())[lab] / n_c[lab]
         prev = torch.arange(motion.num_bins, device=dev) - 1
         self.bin_prev = torch.where((prev >= 0) & (motion.bin_clip[prev.clamp(min=0)] == motion.bin_clip), prev, prev + 1)
-        self.drill = RecoveryDrill(motion, num_envs, fall_replay) if push_recovery else None
+        self.closed_loop = recovery_reset_states is not None
+        self.expert_reset = torch.full_like(self.ep_step, -1) if self.closed_loop else None
+        transition = None
+        if recovery_wait_for_landing:
+            transition = RecoveryTransition(mdp.kin, mdp.default_q, robot.tracked_bodies, CONTROL_DT)
+        self.drill = (RecoveryDrill(motion, num_envs, fall_replay, push_diversity, failure_replay,
+                                    score_recovery, transition) if push_recovery else None)
+        if self.closed_loop:
+            self.drill = ClosedLoopDrill(mdp.kin, mdp.default_q, robot.tracked_bodies, CONTROL_DT,
+                                        num_envs, recovery_reset_states, recovery_assist_newtons)
+            if self.drill.assist_enabled:
+                torso = self.sim.mj_model.body(f"robot/{robot.com_body}").id
+                self.recovery_assist_z = self.sim.data.xfrc_applied[:, torso, 2]
+            self.push_enabled = False
         self.done_eval = torch.zeros(self.N, dtype=torch.bool, device=dev)
         self.failed_eval = torch.zeros(self.N, dtype=torch.bool, device=dev)
         self.reset(torch.arange(self.N, device=dev))
@@ -235,7 +250,10 @@ class TrackingSim:
             probs = (1 - self.alloc_lambda) * probs + self.alloc_lambda * self.alloc.bin_probs()
         if self.alloc is not None:
             self.alloc.record_mixed(probs)
-        if m.recovery is not None:
+        if self.closed_loop:
+            probs = probs.masked_fill(m.recovery[m.bin_start], 0)
+            probs = probs.masked_fill(m.clip_end[m.bin_clip] - m.bin_start < 140, 0)
+        elif m.recovery is not None:
             recovery_bins = m.recovery[m.bin_start]
             recovery = probs * recovery_bins
             track = probs * ~recovery_bins
@@ -247,6 +265,25 @@ class TrackingSim:
         f = start + (torch.rand(n, device=self.device) * (end - start).float()).long()
         # a clip's last bin can hold only its last frame (start == clip_end)
         return torch.minimum(f, clip_end - 1), bins
+
+    def _closed_loop_initial(self, state):
+        p, R, v, w, q, qd = state
+        states = self.drill.reset_states
+        ids = torch.randint(len(states), (len(p),), device=p.device)
+        sp, sR, sv, sw, sq, sqd = unflatten_state(states[ids])
+        jitter = lambda x, radius: torch.empty_like(x).uniform_(-radius, radius)  # noqa: E731
+        sp = sp + jitter(sp, 0.015)
+        sp[:, 2] += 0.012
+        sample = (sp, so3_exp(jitter(sp, 0.10)) @ sR, sv + jitter(sv, 0.15), sw + jitter(sw, 0.3),
+                  sq + jitter(sq, 0.05), sqd + jitter(sqd, 0.5))
+        recovery = torch.rand(len(p), device=p.device) < 0.5
+        return tuple(torch.where(recovery.view(-1, *([1] * (x.ndim - 1))), y, x)
+                     for x, y in zip(state, sample)), recovery, torch.where(recovery, ids, -1)
+
+    def _reset_closed_loop(self, ids, recovery, state, frames, mask=None):
+        # The switch uses only joints, gyro, and projected gravity. No reference is needed.
+        obs = self.mdp.obs(state, self.a_prev[ids], self.xi[ids], frames)
+        self.drill.reset_worlds(ids, recovery, obs, self.motion.clip_end[self.motion.clip_id[frames]] - frames, mask=mask)
 
     def reset(self, env_ids: torch.Tensor, frames: torch.Tensor | None = None):
         if len(env_ids) == 0:
@@ -268,6 +305,8 @@ class TrackingSim:
             q = q + torch.empty_like(q).uniform_(-c.reset_joint_pos, c.reset_joint_pos)
             if c.reset_joint_vel > 0:
                 qd = qd + torch.empty_like(qd).uniform_(-c.reset_joint_vel, c.reset_joint_vel)
+        if self.closed_loop:
+            (p, R, v, w, q, qd), recovery, expert_reset = self._closed_loop_initial((p, R, v, w, q, qd))
         q = torch.clamp(q, self.mdp.kin.q_lo, self.mdp.kin.q_hi)
         # mjlab's reset clears solver warm-start data and actuator targets, so it runs before the writes
         self.sim.reset(env_ids)
@@ -279,7 +318,10 @@ class TrackingSim:
         self.robot.write_joint_velocity_to_sim(qd, env_ids=env_ids)
         self.robot.set_joint_position_target(q, env_ids=env_ids)
         self.f[env_ids] = frames
-        if self.drill is not None:
+        if self.closed_loop:
+            self.expert_reset[env_ids] = expert_reset
+            self._reset_closed_loop(env_ids, recovery, (p, R, v, w, q, qd), frames)
+        elif self.drill is not None:
             self.drill.reset(env_ids)
         self.ep_step.index_fill_(0, env_ids, 0)  # index_fill_: no host sync (see _dev_scalar)
         self.a_prev.index_fill_(0, env_ids, 0.0)
@@ -318,8 +360,13 @@ class TrackingSim:
             q = q + torch.empty_like(q).uniform_(-c.reset_joint_pos, c.reset_joint_pos)
             if c.reset_joint_vel > 0:
                 qd = qd + torch.empty_like(qd).uniform_(-c.reset_joint_vel, c.reset_joint_vel)
+        if self.closed_loop:
+            (p, R, v, w, q, qd), recovery, expert_reset = self._closed_loop_initial((p, R, v, w, q, qd))
         q = torch.clamp(q, self.mdp.kin.q_lo, self.mdp.kin.q_hi)
-        if self.drill is not None:
+        if self.closed_loop:
+            self.expert_reset.copy_(torch.where(d, expert_reset, self.expert_reset))
+            self._reset_closed_loop(slice(None), recovery, (p, R, v, w, q, qd), frames, mask=d)
+        elif self.drill is not None:
             self.drill.reset_masked(d)
             if self.drill.replay_rate:
                 saved, ref, replay = self.drill.replay(d)
@@ -454,6 +501,31 @@ class TrackingSim:
         assert 0 <= lo <= hi <= DECIMATION, (lo, hi)
         self.lag_lo, self.lag_hi = lo, hi
 
+    def set_recovery_power_limit(self, fraction: float) -> None:
+        """Cap positive mechanical power for the G1 joint actuators during recovery."""
+        if not fraction:
+            return
+        from .g1.g1_constants import motor_of
+
+        mj = self.sim.mj_model
+        joint_ids = mj.actuator_trnid[:, 0]
+        names = [mj.joint(int(j)).name.split("/")[-1] for j in joint_ids]
+        self.power_dofs = torch.tensor(mj.jnt_dofadr[joint_ids], device=self.device)
+        self.power_gears = torch.tensor(mj.actuator_gear[:, 0], dtype=torch.float32, device=self.device)
+        self.sim.expand_model_fields(("actuator_forcerange",))
+        self.power_force_range = self.sim.model.actuator_forcerange
+        self.power_default_range = self.power_force_range[0].clone()
+        speeds = torch.tensor([motor_of(name)[1] for name in names], device=self.device)
+        self.recovery_power_limit = fraction * self.power_default_range[:, 1] * self.power_gears.abs() * speeds
+
+    def _limit_recovery_power(self, recovering: torch.Tensor) -> None:
+        velocity = self.sim.data.qvel[:, self.power_dofs] * self.power_gears
+        max_force = self.recovery_power_limit / velocity.abs().clamp_min(1e-4)
+        lower, upper = self.power_default_range.unbind(-1)
+        active = recovering[:, None]
+        self.power_force_range[..., 0] = torch.where(active & (velocity < 0), torch.maximum(lower, -max_force), lower)
+        self.power_force_range[..., 1] = torch.where(active & (velocity > 0), torch.minimum(upper, max_force), upper)
+
     def step(self, a: torch.Tensor) -> dict:
         out = self.step_core(a)
         if self.eval_mode:
@@ -462,7 +534,8 @@ class TrackingSim:
             return out
         return self.step_tail(out)
 
-    def step_core(self, a: torch.Tensor) -> dict:
+    def step_core(self, a: torch.Tensor, recovery_mask: torch.Tensor | None = None,
+                  measure_power: bool = False) -> dict:
         """The step up to the episode ends: no host synchronization (pushes aside), so it can be captured in a CUDA
         graph (train.py --collect_graph). The simulator wrapper rebinds f, ep_step and a_prev."""
         if self.pipe.stateful and self._obs is None:
@@ -481,11 +554,24 @@ class TrackingSim:
             lag = torch.where(ep_step == 0, 0, lag).unsqueeze(-1)
         else:
             self.robot.set_joint_position_target(target)
+        if self.recovery_power_limit is not None and recovery_mask is None:
+            recovery_mask = self.motion.recovery[f]
+        if measure_power:
+            peak_power = torch.zeros_like(f, dtype=torch.float32)
+        assist = None
+        if self.closed_loop and self.drill.assist_enabled:
+            assist = self.drill.assist_force.clone()
+            self.recovery_assist_z.copy_(assist)
         for k in range(DECIMATION):
+            if self.recovery_power_limit is not None:
+                self._limit_recovery_power(recovery_mask)
             if lagged:
                 self.robot.set_joint_position_target(torch.where(k < lag, self.prev_target, target))
             self.scene.write_data_to_sim()
             self.sim.step()
+            if measure_power:
+                watts = (self.sim.data.actuator_force * self.sim.data.actuator_velocity).clamp_min(0).sum(-1)
+                peak_power = torch.maximum(peak_power, watts)
             self.scene.update(PHYSICS_DT)
             if self.pipe.stateful:
                 gyro, accel = self._imu_site() if self.spec.sensing.imu is not None else (None, None)
@@ -495,6 +581,9 @@ class TrackingSim:
             self.prev_target.copy_(target)
         S1 = self.state()
         f1 = f + 1
+        clip_end = self.motion.clip_end[self.motion.clip_id[f]]
+        if self.closed_loop:
+            f1 = torch.minimum(f1, clip_end)
         r, terms = self.mdp.reward(S1, f1, a, a_prev, terms=True)
         term = self.mdp.termination(S1, f1)
         s, s1 = flatten_state(S), flatten_state(S1)
@@ -503,23 +592,41 @@ class TrackingSim:
         r = torch.where(bad, 0.0, r)
         s1 = torch.where(bad.unsqueeze(-1), s, s1)
         term = term | bad
-        clip_end = self.motion.clip_end[self.motion.clip_id[f]]
-        timeout = (f1 >= clip_end) | (ep_step + 1 >= self.max_episode_steps)
+        timeout = ep_step + 1 >= self.max_episode_steps
+        if not self.closed_loop:
+            timeout = timeout | (f1 >= clip_end)
         cut = None
         if self.drill is not None:
-            f1, term, timeout, kick, switch = self.drill.advance(S1, s1, f, f1, ep_step, term, timeout, ~bad)
+            if self.closed_loop:
+                next_obs = self.mdp.obs(S1, a, xi, f1)
+                term, kick = self.drill.advance_worlds(next_obs, ep_step, term, timeout, ~bad, terms["e_body_pos"])
+                cut = kick
+            else:
+                next_obs = self.mdp.obs(S1, a, xi, f1) if self.drill.transition is not None else None
+                f1, term, timeout, kick, switch = self.drill.advance(
+                    S1, s1, f, f1, ep_step, term, timeout, ~bad, terms["e_body_pos"], next_obs,
+                )
+                cut = kick | switch
             term = term | bad
-            cut = kick | switch
             root_xy = self.robot.indexing.free_joint_v_adr[:2]
             angle = torch.rand(self.N, device=self.device) * (2 * torch.pi)
-            impulse = 3.0 + 1.5 * torch.rand_like(angle)
+            magnitude = torch.rand_like(angle)
+            impulse = 2.5 + 3.0 * magnitude if self.drill.push_diversity else 3.0 + 1.5 * magnitude
             delta = torch.stack((angle.cos(), angle.sin()), -1) * (impulse * kick).unsqueeze(-1)
             self.sim.data.qvel[:, root_xy] = self.sim.data.qvel[:, root_xy] + delta
+            if self.drill.push_diversity:
+                root_spin = self.robot.indexing.free_joint_v_adr[3:6]
+                yaw = (5 * torch.rand_like(angle) - 2.5) * kick
+                self.sim.data.qvel[:, root_spin] = self.sim.data.qvel[:, root_spin] + yaw[:, None] * S1[1][:, 2, :]
         done = term | timeout
         out = {
             "s": s, "a": a.clone(), "a_prev": a_prev, "f": f, "s1": s1, "r": r,
             "term": term, "done": done, "ep_step": ep_step, "xi": xi, "terms": terms, "cut": done,
         }  # fmt: skip
+        if assist is not None:
+            out["assist"] = assist
+        if measure_power:
+            out["peak_power"] = peak_power
         if cut is not None:
             out["cut"] = done | cut
         if self.pipe.stateful:

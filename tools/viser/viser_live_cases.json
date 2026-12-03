@@ -1,0 +1,16 @@
+{
+  "prone": [
+    "getup_prone_fallAndGetUp1_subject4_01234",
+    "getup_prone_fallAndGetUp1_subject4_02484",
+    "getup_prone_fallAndGetUp2_subject3_04821",
+    "getup_prone_fallAndGetUp2_subject3_05472"
+  ],
+  "push": {
+    "motion": "dance2_subject3",
+    "step": 65,
+    "delta": [
+      -4.5,
+      0.0
+    ]
+  }
+}
