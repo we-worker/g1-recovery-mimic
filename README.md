@@ -1,3 +1,3 @@
-# G1 倒地起身 Mimic
+# G1 Recovery Mimic
 
-归档 PartyMimic 的 G1 跟踪和恢复课程训练代码。
+Snapshot of the flat-ground recovery AMP training baseline.

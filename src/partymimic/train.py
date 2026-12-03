@@ -26,6 +26,8 @@ parser.add_argument("--push-recovery", action="store_true",
                     help="strong simulated pushes during tracking, followed by recovery and command resumption")
 parser.add_argument("--fall_replay", type=float, default=0.0,
                     help="reset probability for recorded post-push falls and enable a standing reward")
+parser.add_argument("--recovery_amp_clips", nargs="+", help="expert get-up clips for the BPTT style reward")
+parser.add_argument("--recovery_amp_weight", type=float, default=0.5, help="additive get-up style reward weight")
 parser.add_argument("--recovery_teacher", type=str,
                     help="tracking checkpoint or self for reference-guided rollouts in a quarter of the training worlds")
 parser.add_argument("--supine_teacher_weight", type=float, default=0.0,
@@ -276,6 +278,14 @@ pipe = ObsPipeline(robot, mdp, layout, dev, PHYSICS_DT)
 # every update and the collection step run as CUDA graphs: the sensing chain must be stateless
 assert not pipe.stateful, f"{args.robot}: stateful sensing (filters, delays) is not supported"
 K, Hh, HZ = args.goal_frames, args.hist, args.horizon
+REC_AMP = None
+if args.recovery_amp_clips:
+    from partymimic.recovery_amp import RecoveryAMP
+
+    assert args.fall_replay and not args.pipeline and not args.resume
+    assert args.recovery_amp_weight > 0 and HZ >= RecoveryAMP.window and args.warmup_steps >= RecoveryAMP.window
+    REC_AMP = RecoveryAMP(motion, args.recovery_amp_clips)
+    print(f"AMP expert windows: {len(REC_AMP.expert)} from {', '.join(args.recovery_amp_clips)}", flush=True)
 GOAL_DIM = motion.goal_dim(K)
 CRITIC_IN = inv_dim(J) + mdp.critic_extra + GOAL_DIM
 
@@ -798,6 +808,10 @@ def policy_step():
     A_flat, Ap_flat = flat(As), flat(Aps)
     r, d = reward_term(S_all, f_all, A_flat, Ap_flat)
     r, d = r.view(HZ, B), d.view(HZ, B)
+    if REC_AMP is not None:
+        states = tuple(x.unflatten(0, (HZ, B)) for x in S_all)
+        recovering = motion.recovery[f_all].view(HZ, B)
+        r = r + args.recovery_amp_weight * CONTROL_DT * REC_AMP.reward(states, recovering)
     v_boot = V(critic_input_c(S, f, xi_n, g))
     # survival products as a loop (cumprod's backward reads the host)
     J, c_t, c = actor_objective(r, d, v_boot, args.gamma, loop_cumprod=True)
@@ -1338,6 +1352,11 @@ for it in range(start_it, args.iterations):
         print(f"policy updates start at iteration {POLICY_START}", flush=True)
         open(os.path.join(args.log_dir, "policy_start.txt"), "w").write(f"{POLICY_START}\n")
     if POLICY_START is not None and it >= POLICY_START:
+        if REC_AMP is not None:
+            REC_AMP.fit(buffer, motion.recovery)
+            if (it + 1) % args.log_every == 0:
+                count, expert, policy = REC_AMP.stats.tolist()
+                print(f"AMP windows {int(count)} | expert {expert:.3f} policy {policy:.3f}", flush=True)
         n_avg0 = int(pi_avg.n_averaged) if pi_avg is not None else 0
         with torch.cuda.device(ldev):
             if args.pipeline:
