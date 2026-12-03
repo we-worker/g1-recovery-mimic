@@ -1,0 +1,652 @@
+{
+  "training_source": "61960166031c0c3addc39f6ad4c31c7122d57d96",
+  "checkpoint_sha256": "4286921368a2a5509717b0e3f2024f3d23298e01fd90049d98504120c92692e8",
+  "paired_falls": [
+    {
+      "cases": 34,
+      "foot_threshold_n": 39.249192362399995
+    },
+    {
+      "baseline_feet_reached_support": 68,
+      "baseline_median_first_support_s": 0.24
+    },
+    {
+      "baseline_fast_unloaded_samples": 77,
+      "baseline_fast_unloaded_proxy_median": 1.0
+    },
+    {
+      "variant": "accepted_0800",
+      "stood": 34,
+      "resumed": 34,
+      "paired_successes": 34,
+      "lost": [],
+      "gained": [],
+      "pelvis_rise_m_s": [
+        1.415,
+        1.415
+      ],
+      "knee_extension_rad_s": [
+        5.078,
+        5.078
+      ],
+      "pitch_speed_rad_s": [
+        15.0,
+        15.0
+      ],
+      "pitch_accel_rad_s2": [
+        621.535,
+        621.535
+      ],
+      "peak_total_positive_watts": [
+        1904.482,
+        1904.482
+      ],
+      "lifted_20cm": 34,
+      "initially_nonprone": 24,
+      "turned_prone_before_lift": 3,
+      "hand_support_before_lift": 14,
+      "foot_support_before_lift": 24,
+      "peak_rise_stood_m_s": 1.415,
+      "peak_rise_resumed_m_s": 1.415,
+      "stood_nonprone_initially": 24,
+      "stood_nonprone_turned_before_rise": 3,
+      "stood_hand_support_before_rise": 14,
+      "stood_foot_support_before_rise": 24,
+      "resumed_while_playing": 34,
+      "stand_seconds": [
+        1.62,
+        1.62
+      ],
+      "same_window_both_unloaded_n": 28,
+      "same_window_knee_extension_rad_s": [
+        4.983,
+        4.983
+      ]
+    },
+    {
+      "variant": "support_0200",
+      "stood": 22,
+      "resumed": 22,
+      "paired_successes": 22,
+      "lost": [
+        3,
+        11,
+        19,
+        27,
+        39,
+        40,
+        43,
+        53,
+        60,
+        61,
+        69,
+        71
+      ],
+      "gained": [],
+      "pelvis_rise_m_s": [
+        1.378,
+        0.923
+      ],
+      "knee_extension_rad_s": [
+        7.099,
+        10.483
+      ],
+      "pitch_speed_rad_s": [
+        14.453,
+        10.492
+      ],
+      "pitch_accel_rad_s2": [
+        575.679,
+        540.549
+      ],
+      "peak_total_positive_watts": [
+        1788.232,
+        1123.539
+      ],
+      "lifted_20cm": 24,
+      "initially_nonprone": 24,
+      "turned_prone_before_lift": 13,
+      "hand_support_before_lift": 23,
+      "foot_support_before_lift": 16,
+      "peak_rise_stood_m_s": 0.923,
+      "peak_rise_resumed_m_s": 0.923,
+      "stood_nonprone_initially": 12,
+      "stood_nonprone_turned_before_rise": 12,
+      "stood_hand_support_before_rise": 21,
+      "stood_foot_support_before_rise": 14,
+      "resumed_while_playing": 22,
+      "stand_seconds": [
+        1.68,
+        3.66
+      ],
+      "same_window_both_unloaded_n": 17,
+      "same_window_knee_extension_rad_s": [
+        8.238,
+        10.483
+      ]
+    },
+    {
+      "variant": "support_0400",
+      "stood": 30,
+      "resumed": 30,
+      "paired_successes": 30,
+      "lost": [
+        27,
+        47,
+        56,
+        61
+      ],
+      "gained": [],
+      "pelvis_rise_m_s": [
+        1.435,
+        1.045
+      ],
+      "knee_extension_rad_s": [
+        4.983,
+        4.128
+      ],
+      "pitch_speed_rad_s": [
+        15.0,
+        9.816
+      ],
+      "pitch_accel_rad_s2": [
+        621.535,
+        443.346
+      ],
+      "peak_total_positive_watts": [
+        1859.906,
+        1024.403
+      ],
+      "lifted_20cm": 33,
+      "initially_nonprone": 24,
+      "turned_prone_before_lift": 13,
+      "hand_support_before_lift": 25,
+      "foot_support_before_lift": 23,
+      "peak_rise_stood_m_s": 1.045,
+      "peak_rise_resumed_m_s": 1.045,
+      "stood_nonprone_initially": 22,
+      "stood_nonprone_turned_before_rise": 13,
+      "stood_hand_support_before_rise": 22,
+      "stood_foot_support_before_rise": 20,
+      "resumed_while_playing": 30,
+      "stand_seconds": [
+        1.66,
+        2.96
+      ],
+      "same_window_both_unloaded_n": 22,
+      "same_window_knee_extension_rad_s": [
+        4.983,
+        5.066
+      ]
+    },
+    {
+      "variant": "support_0600",
+      "stood": 33,
+      "resumed": 32,
+      "paired_successes": 32,
+      "lost": [
+        3,
+        32
+      ],
+      "gained": [],
+      "pelvis_rise_m_s": [
+        1.415,
+        1.183
+      ],
+      "knee_extension_rad_s": [
+        4.983,
+        5.6
+      ],
+      "pitch_speed_rad_s": [
+        15.0,
+        11.891
+      ],
+      "pitch_accel_rad_s2": [
+        620.731,
+        539.094
+      ],
+      "peak_total_positive_watts": [
+        1904.482,
+        1213.33
+      ],
+      "lifted_20cm": 33,
+      "initially_nonprone": 24,
+      "turned_prone_before_lift": 8,
+      "hand_support_before_lift": 22,
+      "foot_support_before_lift": 23,
+      "peak_rise_stood_m_s": 1.186,
+      "peak_rise_resumed_m_s": 1.183,
+      "stood_nonprone_initially": 23,
+      "stood_nonprone_turned_before_rise": 8,
+      "stood_hand_support_before_rise": 22,
+      "stood_foot_support_before_rise": 23,
+      "resumed_while_playing": 32,
+      "stand_seconds": [
+        1.62,
+        1.94
+      ],
+      "same_window_both_unloaded_n": 25,
+      "same_window_knee_extension_rad_s": [
+        5.373,
+        3.611
+      ]
+    },
+    {
+      "variant": "support_0800",
+      "stood": 34,
+      "resumed": 34,
+      "paired_successes": 34,
+      "lost": [],
+      "gained": [],
+      "pelvis_rise_m_s": [
+        1.415,
+        1.158
+      ],
+      "knee_extension_rad_s": [
+        5.078,
+        7.265
+      ],
+      "pitch_speed_rad_s": [
+        15.0,
+        11.864
+      ],
+      "pitch_accel_rad_s2": [
+        621.535,
+        570.011
+      ],
+      "peak_total_positive_watts": [
+        1904.482,
+        1247.865
+      ],
+      "lifted_20cm": 34,
+      "initially_nonprone": 24,
+      "turned_prone_before_lift": 8,
+      "hand_support_before_lift": 21,
+      "foot_support_before_lift": 24,
+      "peak_rise_stood_m_s": 1.158,
+      "peak_rise_resumed_m_s": 1.158,
+      "stood_nonprone_initially": 24,
+      "stood_nonprone_turned_before_rise": 8,
+      "stood_hand_support_before_rise": 21,
+      "stood_foot_support_before_rise": 24,
+      "resumed_while_playing": 34,
+      "stand_seconds": [
+        1.62,
+        1.94
+      ],
+      "same_window_both_unloaded_n": 26,
+      "same_window_knee_extension_rad_s": [
+        4.983,
+        3.162
+      ]
+    },
+    {
+      "variant": "support_1000",
+      "stood": 32,
+      "resumed": 32,
+      "paired_successes": 32,
+      "lost": [
+        3,
+        43
+      ],
+      "gained": [],
+      "pelvis_rise_m_s": [
+        1.412,
+        1.21
+      ],
+      "knee_extension_rad_s": [
+        5.684,
+        7.442
+      ],
+      "pitch_speed_rad_s": [
+        14.953,
+        13.352
+      ],
+      "pitch_accel_rad_s2": [
+        620.731,
+        593.039
+      ],
+      "peak_total_positive_watts": [
+        1904.482,
+        1629.127
+      ],
+      "lifted_20cm": 34,
+      "initially_nonprone": 24,
+      "turned_prone_before_lift": 5,
+      "hand_support_before_lift": 19,
+      "foot_support_before_lift": 22,
+      "peak_rise_stood_m_s": 1.21,
+      "peak_rise_resumed_m_s": 1.21,
+      "stood_nonprone_initially": 22,
+      "stood_nonprone_turned_before_rise": 5,
+      "stood_hand_support_before_rise": 18,
+      "stood_foot_support_before_rise": 20,
+      "resumed_while_playing": 32,
+      "stand_seconds": [
+        1.62,
+        1.94
+      ],
+      "same_window_both_unloaded_n": 25,
+      "same_window_knee_extension_rad_s": [
+        5.052,
+        6.91
+      ]
+    }
+  ],
+  "live_push_previous": [
+    {
+      "pose": "prone",
+      "settled": 12,
+      "foot_support": 12,
+      "stable_physics": 12,
+      "switched_to_mimic": 12,
+      "resumed": 12,
+      "resumed_while_playing": 12,
+      "median_knee_extension_unloaded_rad_s": 7.856,
+      "median_first_0_48s_pelvis_rise_m": 0.262,
+      "median_first_0_48s_joint_change_rad": 0.914
+    },
+    {
+      "pose": "supine",
+      "settled": 23,
+      "foot_support": 23,
+      "stable_physics": 23,
+      "switched_to_mimic": 23,
+      "resumed": 23,
+      "resumed_while_playing": 23,
+      "median_knee_extension_unloaded_rad_s": 0.681,
+      "median_first_0_48s_pelvis_rise_m": 0.125,
+      "median_first_0_48s_joint_change_rad": 0.93
+    },
+    {
+      "pose": "side_or_crouch",
+      "settled": 5,
+      "foot_support": 5,
+      "stable_physics": 5,
+      "switched_to_mimic": 5,
+      "resumed": 5,
+      "resumed_while_playing": 5,
+      "median_knee_extension_unloaded_rad_s": 4.877,
+      "median_first_0_48s_pelvis_rise_m": 0.236,
+      "median_first_0_48s_joint_change_rad": 0.953
+    },
+    {
+      "pose": "all",
+      "settled": 40,
+      "foot_support": 40,
+      "stable_physics": 40,
+      "switched_to_mimic": 40,
+      "resumed": 40,
+      "resumed_while_playing": 40,
+      "median_knee_extension_unloaded_rad_s": 4.877,
+      "median_first_0_48s_pelvis_rise_m": 0.176,
+      "median_first_0_48s_joint_change_rad": 0.925
+    },
+    {
+      "checkpoint": "results/amp_baseline/ckpt_000800.pt",
+      "attempts": 72,
+      "pushed": 72,
+      "fallen": 40,
+      "settled": 40,
+      "stood": 40,
+      "resumed": 40,
+      "resumed_while_playing": 40,
+      "median_settle_s": 0.78,
+      "resumed_cases": [
+        3,
+        4,
+        5,
+        7,
+        8,
+        11,
+        13,
+        15,
+        16,
+        18,
+        20,
+        21,
+        23,
+        27,
+        28,
+        31,
+        32,
+        35,
+        37,
+        38,
+        39,
+        40,
+        42,
+        43,
+        45,
+        47,
+        51,
+        52,
+        53,
+        56,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        67,
+        68,
+        69,
+        70
+      ],
+      "live_cases": [
+        3,
+        4,
+        5,
+        7,
+        8,
+        11,
+        13,
+        15,
+        16,
+        18,
+        20,
+        21,
+        23,
+        27,
+        28,
+        31,
+        32,
+        35,
+        37,
+        38,
+        39,
+        40,
+        42,
+        43,
+        45,
+        47,
+        51,
+        52,
+        53,
+        56,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        67,
+        68,
+        69,
+        70
+      ]
+    }
+  ],
+  "live_push_selected": [
+    {
+      "pose": "prone",
+      "settled": 16,
+      "foot_support": 16,
+      "stable_physics": 16,
+      "switched_to_mimic": 16,
+      "resumed": 16,
+      "resumed_while_playing": 16,
+      "median_knee_extension_unloaded_rad_s": 10.045,
+      "median_first_0_48s_pelvis_rise_m": 0.198,
+      "median_first_0_48s_joint_change_rad": 0.886
+    },
+    {
+      "pose": "supine",
+      "settled": 22,
+      "foot_support": 22,
+      "stable_physics": 22,
+      "switched_to_mimic": 22,
+      "resumed": 22,
+      "resumed_while_playing": 22,
+      "median_knee_extension_unloaded_rad_s": 5.309,
+      "median_first_0_48s_pelvis_rise_m": 0.054,
+      "median_first_0_48s_joint_change_rad": 1.02
+    },
+    {
+      "pose": "side_or_crouch",
+      "settled": 12,
+      "foot_support": 12,
+      "stable_physics": 12,
+      "switched_to_mimic": 12,
+      "resumed": 12,
+      "resumed_while_playing": 12,
+      "median_knee_extension_unloaded_rad_s": 8.72,
+      "median_first_0_48s_pelvis_rise_m": 0.026,
+      "median_first_0_48s_joint_change_rad": 0.931
+    },
+    {
+      "pose": "all",
+      "settled": 50,
+      "foot_support": 50,
+      "stable_physics": 50,
+      "switched_to_mimic": 50,
+      "resumed": 50,
+      "resumed_while_playing": 50,
+      "median_knee_extension_unloaded_rad_s": 6.101,
+      "median_first_0_48s_pelvis_rise_m": 0.065,
+      "median_first_0_48s_joint_change_rad": 0.962
+    },
+    {
+      "checkpoint": "checkpoints/g1_recovery_amp_support_0800.pt",
+      "attempts": 72,
+      "pushed": 72,
+      "fallen": 50,
+      "settled": 50,
+      "stood": 50,
+      "resumed": 50,
+      "resumed_while_playing": 50,
+      "median_settle_s": 0.84,
+      "resumed_cases": [
+        0,
+        1,
+        3,
+        4,
+        5,
+        6,
+        8,
+        10,
+        11,
+        13,
+        14,
+        15,
+        18,
+        19,
+        21,
+        23,
+        24,
+        25,
+        27,
+        28,
+        29,
+        30,
+        32,
+        34,
+        35,
+        37,
+        38,
+        39,
+        40,
+        42,
+        43,
+        45,
+        46,
+        47,
+        51,
+        52,
+        53,
+        54,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        67,
+        68,
+        69,
+        70,
+        71
+      ],
+      "live_cases": [
+        0,
+        1,
+        3,
+        4,
+        5,
+        6,
+        8,
+        10,
+        11,
+        13,
+        14,
+        15,
+        18,
+        19,
+        21,
+        23,
+        24,
+        25,
+        27,
+        28,
+        29,
+        30,
+        32,
+        34,
+        35,
+        37,
+        38,
+        39,
+        40,
+        42,
+        43,
+        45,
+        46,
+        47,
+        51,
+        52,
+        53,
+        54,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        67,
+        68,
+        69,
+        70,
+        71
+      ]
+    }
+  ],
+  "viser_preset": "preset: 已接回全身跟踪 · 6.1 秒",
+  "paired_evaluation_input_sha256": {
+    "fall_snapshots": "ddb67c972ce46ab5cf188979a9dbef688686eaacf18d01543e9c0da2bbe09d93",
+    "shared_tracker": "72c7443d2e01ba94e4cc2ad20e14ff01ce03768a9e9376cd6df63b59849316f1",
+    "amp_baseline": "6e4af84a0eee3c4041ffc66cddd45a9ff13c81b72c80487d38f83135f61e8b5d"
+  }
+}

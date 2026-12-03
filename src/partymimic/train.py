@@ -27,6 +27,8 @@ parser.add_argument("--push-recovery", action="store_true",
 parser.add_argument("--fall_replay", type=float, default=0.0,
                     help="reset probability for recorded post-push falls and enable a standing reward")
 parser.add_argument("--recovery_amp_clips", nargs="+", help="expert get-up clips for the BPTT style reward")
+parser.add_argument("--recovery_support_weight", type=float, default=0.0,
+                    help="penalty on rising quickly from low recovery poses without planted support (flat G1)")
 parser.add_argument("--recovery_amp_weight", type=float, default=0.5, help="additive get-up style reward weight")
 parser.add_argument("--recovery_teacher", type=str,
                     help="tracking checkpoint or self for reference-guided rollouts in a quarter of the training worlds")
@@ -271,8 +273,11 @@ _rc, _s = RewardCfg(), args.std_scale
 mdp = MDP(kin, motion, torch.tensor(robot.default_joint_pos_list(), device=dev), layout.dim, robot.sensing,
           RewardCfg(body_pos_std=_rc.body_pos_std * _s, body_ori_std=_rc.body_ori_std * _s,
                     root_pos_std=_rc.root_pos_std * _s, root_ori_std=_rc.root_ori_std * _s,
+                    recovery_support_weight=args.recovery_support_weight,
                     w_wrist=args.wrist_kernel, wrist_std=_rc.body_pos_std * _s * args.wrist_std_mult))
 mdp.stand_reward = args.fall_replay > 0
+if args.recovery_support_weight and not (args.robot == "g1mj" and mdp.stand_reward and not args.terrain):
+    parser.error("--recovery_support_weight requires g1mj, fall replay, and flat terrain")
 mdp.hide_recovery_ref = args.push_recovery and args.recovery_teacher in (None, "self")
 pipe = ObsPipeline(robot, mdp, layout, dev, PHYSICS_DT)
 # every update and the collection step run as CUDA graphs: the sensing chain must be stateless

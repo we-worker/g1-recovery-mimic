@@ -55,6 +55,7 @@ class RewardCfg:
     soft_limit_factor: float = 0.9
     term_height: float = 0.25
     term_tilt: float = 0.8
+    recovery_support_weight: float = 0.0
     w_wrist: float = 0.0
     wrist_std: float = 0.05
     """--wrist_kernel: extra position kernel w_wrist exp(-e / wrist_std^2) on the wrists (e: mean squared error)."""
@@ -117,6 +118,15 @@ class MDP:
         assert cfg.w_wrist == 0 or len(self.wrists) == 2, self.wrists
         # InstantTrack contact reward (training only): tracked-body indices of the feet, set by the trainer
         self.feet: list[int] = []
+        if cfg.recovery_support_weight:
+            tracked = [kin.body_names[i] for i in kin.tracked_idx]
+            self.support_links = [tracked.index(f"{side}_{link}_link")
+                                  for link in ("ankle_roll", "wrist_yaw") for side in ("left", "right")]
+            self.torso = tracked.index("torso_link")
+            # G1 collision capsule centers and radii, in each link's local coordinates.
+            self.support_offsets = default_q.new_tensor(((0.039, 0, -0.025), (0.039, 0, -0.025),
+                                                         (0.110, -0.010, 0), (0.110, 0.010, 0)))
+            self.support_radii = default_q.new_tensor((0.010, 0.010, 0.035, 0.035))
 
     # ---------------- observation ----------------
     def obs(self, S, a_prev, xi, f) -> torch.Tensor:
@@ -149,6 +159,23 @@ class MDP:
         return o + (2 * torch.rand_like(o) - 1) * self.obs_noise
 
     # ---------------- reward / termination ----------------
+    def unsupported_rise(self, p, v, bp, bR, bv, bw):
+        """Penalize fast low rises before a planted support posture forms."""
+        links = self.support_links
+        centers = mv3(bR[..., links, :, :], self.support_offsets)
+        clearance = bp[..., links, 2] + centers[..., 2] - self.support_radii
+        point_velocity = bv[..., links, :] + torch.cross(bw[..., links, :], centers, dim=-1)
+        near_floor = torch.sigmoid((0.018 - clearance) / 0.012)
+        planted = near_floor * torch.exp(-point_velocity[..., :2].square().sum(-1) / 0.45**2)
+        feet, hands = planted[..., :2], planted[..., 2:]
+        hand_and_foot = hands.amax(-1) * feet.amax(-1)
+        chest_up = bR[..., self.torso, 2, 0]
+        feet_only = feet.prod(-1) * torch.sigmoid((0.40 - chest_up) / 0.15)
+        support = 1 - (1 - hand_and_foot) * (1 - feet_only)
+        low = torch.sigmoid((0.61 - p[..., 2]) / 0.045)
+        fast_rise = (v[..., 2] - 0.45).clamp(0, 1.5).square()
+        return low * (1 - support) * fast_rise
+
     def reward(self, S, f, a, a_prev, terms: bool = False, w_contact: float = 0.0):
         """Per-step reward (already multiplied by dt) comparing S with reference frame f.
 
@@ -197,6 +224,8 @@ class MDP:
                 upright = R[..., 2, 2].clamp(0, 1)
                 still = torch.exp(-v.square().sum(-1) - 0.25 * w.square().sum(-1))
                 getup = r_track + 2.0 * height + 2.0 * height * upright + 3.0 * height * upright * still
+                if c.recovery_support_weight:
+                    getup = getup - c.recovery_support_weight * self.unsupported_rise(p, v, bp, bR, bv, bw)
                 r_track = torch.where(recovery, getup, r_track)
             else:
                 r_track = torch.where(recovery, 2.5 * r_track, r_track)
