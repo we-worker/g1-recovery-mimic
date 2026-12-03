@@ -8,6 +8,7 @@ Unitree G1 在 MuJoCo 仿真中跟踪全身动作，受推倒地后等待落稳�
 | `g1-recovery-amp-support-0800` | Viser 8087 对应的运行源码、第 800 步 EMA 权重及评估脚本 |
 | `g1-curriculum-source` | 跟踪、联合训练和仰卧精练三阶段使用的源码 |
 | `g1-amp-baseline-source` | 上一版 AMP 基线使用的训练源码 |
+| `g1-recovery-bptt-0800` | 历史 BPTT 起身版本，标签指向 `9e3361f` |
 
 ## 回放第 800 步
 
